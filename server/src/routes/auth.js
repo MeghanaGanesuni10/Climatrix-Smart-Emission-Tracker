@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
 import User from '../models/User.js';
 import Organization from '../models/Organization.js';
 import { auth } from '../middleware/auth.js';
@@ -16,6 +17,9 @@ const safe = (u) => ({
   } : null
 });
 r.post('/register', async (req, res, next) => {
+  if (mongoose.connection.readyState !== 1) {
+    return res.status(503).json({ error: 'Sign-up is temporarily unavailable because the database is disconnected. Check the API database connection, then retry.' });
+  }
   let organization;
   try {
     const body = req.body || {};
@@ -37,6 +41,9 @@ r.post('/register', async (req, res, next) => {
   }
 });
 r.post('/login', async (req, res, next) => {
+  if (mongoose.connection.readyState !== 1) {
+    return res.status(503).json({ error: 'Sign-in is temporarily unavailable because the database is disconnected. Check the API database connection, then retry.' });
+  }
   try {
     const body = req.body || {};
     const user = await User.findOne({ email: String(body.email || '').toLowerCase().trim() }).select('+passwordHash').populate('organization');

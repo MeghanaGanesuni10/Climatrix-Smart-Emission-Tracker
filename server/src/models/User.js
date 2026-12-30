@@ -5,6 +5,8 @@ const schema = new mongoose.Schema({
   passwordHash: { type: String, required: true, select: false },
   organization: { type: mongoose.Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
   role: { type: String, enum: ['admin', 'manager', 'analyst', 'viewer', 'member'], default: 'admin' },
+  department: { type: String, trim: true, maxlength: 100, default: '' },
+  lastLoginAt: { type: Date, default: null },
   profileImageUrl: { type: String, trim: true, maxlength: 1000, default: '' },
   preferences: { type: mongoose.Schema.Types.Mixed, default: {} },
   disabledAt: { type: Date, default: null }

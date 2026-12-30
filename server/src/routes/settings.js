@@ -53,13 +53,17 @@ r.get('/organization', (req, res) => res.json(req.user.organization));
 
 r.patch('/organization', requireRoles('admin'), async (req, res, next) => {
   try {
-    const body = req.body || {}, allowed = ['name', 'industry', 'size', 'country', 'state', 'city', 'address', 'reportingCurrency', 'reportingPeriodStartMonth', 'logoUrl'];
+    const body = req.body || {}, allowed = ['name', 'industry', 'organizationType', 'officialEmail', 'website', 'size', 'country', 'state', 'city', 'address', 'reportingCurrency', 'reportingPeriodStartMonth', 'reportingFrequency', 'logoUrl'];
     const updates = {};
     for (const key of allowed) if (body[key] !== undefined) updates[key] = body[key];
     if (updates.name !== undefined && (typeof updates.name !== 'string' || !updates.name.trim() || updates.name.trim().length > 120)) return res.status(400).json({ error: 'Organization name must be between 1 and 120 characters.' });
     if (updates.reportingCurrency !== undefined && !/^[A-Za-z]{3}$/.test(String(updates.reportingCurrency))) return res.status(400).json({ error: 'Reporting currency must be a 3-letter code.' });
     if (updates.reportingPeriodStartMonth !== undefined && (!Number.isInteger(Number(updates.reportingPeriodStartMonth)) || Number(updates.reportingPeriodStartMonth) < 1 || Number(updates.reportingPeriodStartMonth) > 12)) return res.status(400).json({ error: 'Reporting period start month must be 1-12.' });
     if (updates.logoUrl !== undefined && updates.logoUrl && !/^https:\/\//i.test(updates.logoUrl)) return res.status(400).json({ error: 'Logo URL must be HTTPS.' });
+    if (updates.website !== undefined && updates.website && !/^https?:\/\//i.test(updates.website)) return res.status(400).json({ error: 'Website must begin with http:// or https://.' });
+    if (updates.officialEmail !== undefined && updates.officialEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(updates.officialEmail))) return res.status(400).json({ error: 'Enter a valid official email address.' });
+    if (updates.organizationType !== undefined && !['company', 'nonprofit', 'government', 'education', 'other'].includes(updates.organizationType)) return res.status(400).json({ error: 'Choose a valid organization type.' });
+    if (updates.reportingFrequency !== undefined && !['monthly', 'quarterly', 'annually'].includes(updates.reportingFrequency)) return res.status(400).json({ error: 'Choose monthly, quarterly, or annual reporting.' });
     if (updates.name) updates.name = updates.name.trim();
     const updated = await Organization.findByIdAndUpdate(req.user.organization._id, updates, { returnDocument: 'after', runValidators: true });
     await writeAudit(req, { action: 'organization-update', entity: 'organization', entityId: updated._id, metadata: { fields: Object.keys(updates) } });
@@ -69,7 +73,7 @@ r.patch('/organization', requireRoles('admin'), async (req, res, next) => {
 
 r.get('/organization/users', requireRoles('admin'), async (req, res, next) => {
   try {
-    res.json(await User.find({ organization: req.user.organization._id }).select('name email role profileImageUrl createdAt disabledAt').sort({ createdAt: 1 }).lean());
+    res.json(await User.find({ organization: req.user.organization._id }).select('name email role department profileImageUrl createdAt lastLoginAt disabledAt').sort({ createdAt: 1 }).lean());
   } catch (e) { next(e); }
 });
 

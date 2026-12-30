@@ -33,11 +33,38 @@ const factorFor = async (req, body) => {
     organizationId: org(req)
   });
 };
+const uncalculatedDraft = (req, body) => {
+  const category = String(body.category || '').trim();
+  const subtype = String(body.subtype || '').trim();
+  const consumption = Number(body.consumption);
+  const unit = String(body.unit || '').trim();
+  if (!category || !subtype) throw Object.assign(new Error('Choose an emission category and activity type.'), { status: 400 });
+  if (!Number.isFinite(consumption) || consumption <= 0) throw Object.assign(new Error('Activity data must be a positive number.'), { status: 400 });
+  if (!unit || unit.length > 40) throw Object.assign(new Error('Choose a valid activity unit.'), { status: 400 });
+  return {
+    category, subtype, consumption, inputUnit: unit, unit, date: parseReportingDate(body.date),
+    country: body.country || req.user.organization.country || 'India',
+    region: body.region || req.user.organization.state || '',
+    description: String(body.description || '').trim().slice(0, 240),
+    factor: 0, factorVersion: 'pending-factor', factorSnapshot: null, emissions: 0,
+    normalizedActivity: null, conversion: null, calculation: null,
+    recordSource: 'manual', verificationStatus: 'unverified'
+  };
+};
 r.get('/emissions', async (req, res, next) => {
   try {
     const q = { organization: org(req) };
     if (req.query.category) q.category = req.query.category;
     if (req.query.scope) q.scope = req.query.scope;
+    if (req.query.department) {
+      if (String(req.query.department).trim().length > 100) return res.status(400).json({ error: 'Department filter is too long.' });
+      q.department = String(req.query.department).trim();
+    }
+    if (req.query.status) {
+      const statuses = String(req.query.status).split(',').map((x) => x.trim());
+      if (statuses.some((x) => !['draft', 'submitted', 'approved', 'needs-correction', 'rejected'].includes(x))) return res.status(400).json({ error: 'Choose a valid review status.' });
+      q.status = statuses.length === 1 ? statuses[0] : { $in: statuses };
+    }
     if (req.query.from || req.query.to) q.date = validRange(req.query);
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 500));
@@ -52,11 +79,26 @@ r.get('/emissions', async (req, res, next) => {
 
 r.post('/emissions', requireRoles('admin', 'manager', 'analyst'), async (req, res, next) => {
   try {
-    const factor = await factorFor(req, req.body || {});
-    const calculated = calculateEmission(req.body, factor);
+    const optional = req.body || {};
+    for (const [key, max] of [['department', 100], ['facility', 160], ['dataSource', 120], ['supportingDocumentUrl', 1000]]) {
+      if (optional[key] !== undefined && (typeof optional[key] !== 'string' || optional[key].trim().length > max)) return res.status(400).json({ error: `${key} must be a text value of ${max} characters or fewer.` });
+    }
+    if (optional.supportingDocumentUrl && !/^https:\/\//i.test(optional.supportingDocumentUrl)) return res.status(400).json({ error: 'Supporting document URL must use HTTPS.' });
+    const body = req.body || {};
+    const factor = await factorFor(req, body);
+    const calculated = factor ? calculateEmission(body, factor)
+      : body.status === 'draft' ? uncalculatedDraft(req, body)
+        : calculateEmission(body, factor);
     const identity = recordIdentity(org(req), calculated);
     if (await Emission.exists({ organization: org(req), sourceRecordHash: identity })) return res.status(409).json({ error: 'An identical activity record already exists for this organization and date.' });
-    const saved = await Emission.create({ ...calculated, organization: org(req), createdBy: req.user._id, sourceRecordHash: identity });
+    const status = factor && body.status !== 'draft' ? 'submitted' : 'draft';
+    const saved = await Emission.create({
+      ...calculated, organization: org(req), createdBy: req.user._id, sourceRecordHash: identity,
+      department: String(req.body?.department || req.user.department || '').trim(),
+      facility: String(req.body?.facility || '').trim(), dataSource: String(req.body?.dataSource || '').trim(),
+      supportingDocumentUrl: String(req.body?.supportingDocumentUrl || '').trim(), status,
+      submittedAt: status === 'submitted' ? new Date() : null
+    });
     await writeAudit(req, { action: 'emission-create', entity: 'emission', entityId: saved._id, metadata: { category: saved.category, scope: saved.scope } });
     res.status(201).json(saved);
   } catch (e) { next(e); }
@@ -81,13 +123,44 @@ r.put('/emissions/:id', requireRoles('admin', 'manager', 'analyst'), async (req,
     const factor = sameBasis
       ? { ...existing.factorSnapshot, _id: existing.factorSnapshot.factorId, publicationVersion: existing.factorSnapshot.version }
       : await factorFor(req, body);
-    const calculated = calculateEmission(req.body, factor);
+    const calculated = factor ? calculateEmission(body, factor)
+      : body.status === 'draft' ? uncalculatedDraft(req, body)
+        : calculateEmission(body, factor);
     const identity = recordIdentity(org(req), calculated);
     if (await Emission.exists({ organization: org(req), sourceRecordHash: identity, _id: { $ne: req.params.id } })) return res.status(409).json({ error: 'An identical activity record already exists for this organization and date.' });
-    const updated = await Emission.findOneAndUpdate({ _id: req.params.id, organization: org(req) }, { ...calculated, createdBy: req.user._id, sourceRecordHash: identity }, { returnDocument: 'after', runValidators: true });
+    const updated = await Emission.findOneAndUpdate({ _id: req.params.id, organization: org(req) }, {
+      ...calculated, createdBy: req.user._id, sourceRecordHash: identity,
+      department: String(body.department ?? existing.department ?? req.user.department ?? '').trim(),
+      facility: String(body.facility ?? existing.facility ?? '').trim(),
+      dataSource: String(body.dataSource ?? existing.dataSource ?? '').trim(),
+      supportingDocumentUrl: String(body.supportingDocumentUrl ?? existing.supportingDocumentUrl ?? '').trim(),
+      status: factor && body.status !== 'draft' ? 'submitted' : 'draft', reviewComments: '', reviewedBy: null, reviewedAt: null,
+      submittedAt: factor && body.status !== 'draft' ? new Date() : null
+    }, { returnDocument: 'after', runValidators: true });
     if (!updated) return res.status(404).json({ error: 'Record not found.' });
     await writeAudit(req, { action: 'emission-update', entity: 'emission', entityId: updated._id, metadata: { category: updated.category, scope: updated.scope } });
     res.json(updated);
+  } catch (e) { next(e); }
+});
+
+r.patch('/emissions/:id/review', requireRoles('admin', 'manager'), async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Invalid record ID.' });
+    const decision = req.body?.decision;
+    const comment = String(req.body?.comment || '').trim();
+    if (!['approved', 'needs-correction', 'rejected'].includes(decision)) return res.status(400).json({ error: 'Choose approve, needs-correction, or reject.' });
+    if (['needs-correction', 'rejected'].includes(decision) && (!comment || comment.length > 1000)) return res.status(400).json({ error: 'Add a correction or rejection comment (up to 1,000 characters).' });
+    const record = await Emission.findOne({ _id: req.params.id, organization: org(req) });
+    if (!record) return res.status(404).json({ error: 'Record not found.' });
+    if (String(record.createdBy) === String(req.user._id)) return res.status(403).json({ error: 'A different organization reviewer must review this record.' });
+    if (!['submitted', 'needs-correction'].includes(record.status)) return res.status(409).json({ error: 'Only submitted or returned records can be reviewed.' });
+    record.status = decision;
+    record.reviewComments = comment;
+    record.reviewedBy = req.user._id;
+    record.reviewedAt = new Date();
+    await record.save();
+    await writeAudit(req, { action: `emission-${decision}`, entity: 'emission', entityId: record._id, metadata: { comment } });
+    res.json(record);
   } catch (e) { next(e); }
 });
 
@@ -137,14 +210,18 @@ r.get('/dashboard', async (req, res, next) => {
     const year = Number(req.query.year) || new Date().getFullYear();
     if (!Number.isInteger(year) || year < 2000 || year > 2100) return res.status(400).json({ error: 'Choose a valid reporting year.' });
     const period = reportingRange(req, year);
-    const q = { organization: org(req), date: period };
+    const department = String(req.query.department || '').trim();
+    if (department.length > 100) return res.status(400).json({ error: 'Department filter is too long.' });
+    const q = { organization: org(req), date: period, ...(department ? { department } : {}) };
     const [yearRows, recent, previousRows] = await Promise.all([
       Emission.find(q).lean(),
-      Emission.find({ organization: org(req) }).sort({ date: -1, _id: -1 }).limit(5).lean(),
-      year > 2000 ? Emission.find({ organization: org(req), date: reportingRange(req, year - 1) }).lean() : Promise.resolve([])
+      Emission.find({ organization: org(req), ...(department ? { department } : {}) }).sort({ date: -1, _id: -1 }).limit(5).lean(),
+      year > 2000 ? Emission.find({ organization: org(req), date: reportingRange(req, year - 1), ...(department ? { department } : {}) }).lean() : Promise.resolve([])
     ]);
-    const rows = yearRows.filter((x) => Boolean(x.factorSnapshot));
-    const previousTotal = previousRows.filter((x) => Boolean(x.factorSnapshot)).reduce((sum, row) => sum + row.emissions, 0);
+    const rows = yearRows.filter((x) => Boolean(x.factorSnapshot) && x.status === 'approved');
+    const pendingRows = yearRows.filter((x) => Boolean(x.factorSnapshot) && ['draft', 'submitted', 'needs-correction'].includes(x.status));
+    const legacyRows = yearRows.filter((x) => !x.factorSnapshot);
+    const previousTotal = previousRows.filter((x) => Boolean(x.factorSnapshot) && x.status === 'approved').reduce((sum, row) => sum + row.emissions, 0);
     const startMonth = Number(req.user.organization.reportingPeriodStartMonth) || 4;
     const monthly = Array.from({ length: 12 }, (_, i) => ({ month: new Date(Date.UTC(year, startMonth - 1 + i, 1)).toLocaleString('en', { month: 'short', timeZone: 'UTC' }), emissions: 0 }));
     const category = {};
@@ -162,8 +239,10 @@ r.get('/dashboard', async (req, res, next) => {
     const energyConsumption = rows.filter((x) => x.category === 'Electricity').reduce((sum, x) => sum + (x.normalizedActivity || 0), 0);
     res.json({
       year, reportingPeriod: reportingPeriodLabel(req, year), totalEmissions: total, totalReduced: achieved, energyConsumption, recordCount: rows.length,
+      pendingRecordCount: pendingRows.length, pendingEstimatedEmissions: pendingRows.reduce((sum, row) => sum + row.emissions, 0),
+      dataCompletenessPercent: yearRows.length ? Math.round(rows.length / yearRows.length * 100) : 0,
       comparison: { previousYear: year - 1, previousEmissions: previousTotal, changeKg: total - previousTotal, changePercent: previousTotal > 0 ? (total - previousTotal) / previousTotal * 100 : null },
-      excludedLegacyRecordCount: yearRows.length - rows.length, scopes, monthly, category, recent,
+      excludedLegacyRecordCount: legacyRows.length, scopes, monthly, category, recent,
       target: { baselineKg: baseline, targetReductionPercent: target?.targetReductionPercent || 0, reductionGoalKg: reductionGoal, progress: reductionGoal ? Math.min(100, achieved / reductionGoal * 100) : 0 },
       insight: Object.entries(category).sort((a, b) => b[1] - a[1])[0]?.[1] > 0
         ? Object.entries(category).sort((a, b) => b[1] - a[1])[0][0] + ' is the largest supported emissions category for this year.'
@@ -174,7 +253,8 @@ r.get('/dashboard', async (req, res, next) => {
 
 r.get('/analytics', async (req, res, next) => {
   try {
-    const match = { organization: org(req), factorSnapshot: { $exists: true } };
+    const match = { organization: org(req), factorSnapshot: { $exists: true }, status: 'approved' };
+    if (req.query.department) match.department = String(req.query.department).trim();
     if (req.query.year) {
       const year = Number(req.query.year);
       if (!Number.isInteger(year) || year < 2000 || year > 2100) return res.status(400).json({ error: 'Choose a valid reporting year.' });
@@ -208,15 +288,18 @@ r.post('/targets', requireRoles('admin', 'manager'), async (req, res, next) => {
 
 r.get('/reports/summary', async (req, res, next) => {
   try {
-    const q = { organization: org(req), factorSnapshot: { $exists: true } };
+    const q = { organization: org(req), factorSnapshot: { $exists: true }, status: 'approved' };
     if (req.query.year) {
       const year = Number(req.query.year);
       if (!Number.isInteger(year) || year < 2000 || year > 2100) return res.status(400).json({ error: 'Choose a valid reporting year.' });
       q.date = reportingRange(req, year);
     } else if (req.query.from || req.query.to) q.date = validRange(req.query);
-    const [rows, legacyCount] = await Promise.all([
+    if (req.query.department) q.department = String(req.query.department).trim();
+    const pendingQuery = { organization: org(req), factorSnapshot: { $exists: true }, status: { $in: ['draft', 'submitted', 'needs-correction'] }, ...(q.date ? { date: q.date } : {}), ...(q.department ? { department: q.department } : {}) };
+    const [rows, legacyCount, pendingRows] = await Promise.all([
       Emission.find(q).sort({ date: 1 }).lean(),
-      Emission.countDocuments({ organization: org(req), ...(q.date ? { date: q.date } : {}), factorSnapshot: { $exists: false } })
+      Emission.countDocuments({ organization: org(req), ...(q.date ? { date: q.date } : {}), ...(q.department ? { department: q.department } : {}), factorSnapshot: { $exists: false } }),
+      Emission.find(pendingQuery).select('emissions').lean()
     ]);
     const scopes = { 'Scope 1': 0, 'Scope 2': 0, 'Scope 3': 0 };
     const categories = {};
@@ -229,6 +312,8 @@ r.get('/reports/summary', async (req, res, next) => {
       reportingPeriod: req.query.year ? reportingPeriodLabel(req, Number(req.query.year)) : (req.query.from || req.query.to ? { from: req.query.from || null, to: req.query.to || null } : 'all recorded dates'),
       generatedAt: new Date().toISOString(), records: rows.length, scopes, categories,
       totalKgCO2e: rows.reduce((sum, row) => sum + row.emissions, 0),
+      pendingRecords: pendingRows.length,
+      pendingEstimatedKgCO2e: pendingRows.reduce((sum, row) => sum + row.emissions, 0),
       excludedLegacyRecords: legacyCount,
       dataQuality: { unverified: rows.filter((x) => x.verificationStatus !== 'verified').length, verified: rows.filter((x) => x.verificationStatus === 'verified').length },
       methodology: 'Activity data multiplied by the versioned factor stored with each record. Historical records retain the factor snapshot.'
@@ -238,14 +323,15 @@ r.get('/reports/summary', async (req, res, next) => {
 
 r.get('/reports/csv', async (req, res, next) => {
   try {
-    const q = { organization: org(req), factorSnapshot: { $exists: true } };
+    const q = { organization: org(req), factorSnapshot: { $exists: true }, status: 'approved' };
     if (req.query.year) {
       const year = Number(req.query.year);
       if (!Number.isInteger(year) || year < 2000 || year > 2100) return res.status(400).json({ error: 'Choose a valid reporting year.' });
       q.date = reportingRange(req, year);
     } else if (req.query.from || req.query.to) q.date = validRange(req.query);
+    if (req.query.department) q.department = String(req.query.department).trim();
     const rows = await Emission.find(q).sort({ date: -1 }).lean();
-    const excludedLegacyRecords = await Emission.countDocuments({ organization: org(req), ...(q.date ? { date: q.date } : {}), factorSnapshot: { $exists: false } });
+    const excludedLegacyRecords = await Emission.countDocuments({ organization: org(req), ...(q.date ? { date: q.date } : {}), ...(q.department ? { department: q.department } : {}), factorSnapshot: { $exists: false } });
     const escape = (value) => {
       let text = String(value ?? '');
       if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
@@ -263,14 +349,15 @@ r.get('/reports/csv', async (req, res, next) => {
 
 r.get('/reports/excel', async (req, res, next) => {
   try {
-    const q = { organization: org(req), factorSnapshot: { $exists: true } };
+    const q = { organization: org(req), factorSnapshot: { $exists: true }, status: 'approved' };
     if (req.query.year) {
       const year = Number(req.query.year);
       if (!Number.isInteger(year) || year < 2000 || year > 2100) return res.status(400).json({ error: 'Choose a valid reporting year.' });
       q.date = reportingRange(req, year);
     } else if (req.query.from || req.query.to) q.date = validRange(req.query);
+    if (req.query.department) q.department = String(req.query.department).trim();
     const rows = await Emission.find(q).sort({ date: 1 }).lean();
-    const excludedLegacyRecords = await Emission.countDocuments({ organization: org(req), ...(q.date ? { date: q.date } : {}), factorSnapshot: { $exists: false } });
+    const excludedLegacyRecords = await Emission.countDocuments({ organization: org(req), ...(q.date ? { date: q.date } : {}), ...(q.department ? { department: q.department } : {}), factorSnapshot: { $exists: false } });
     const book = new ExcelJS.Workbook();
     book.creator = 'Climatrix';
     const summary = book.addWorksheet('Summary');
@@ -298,14 +385,15 @@ r.get('/reports/excel', async (req, res, next) => {
 
 r.get('/reports/pdf', async (req, res, next) => {
   try {
-    const q = { organization: org(req), factorSnapshot: { $exists: true } };
+    const q = { organization: org(req), factorSnapshot: { $exists: true }, status: 'approved' };
     if (req.query.year) {
       const year = Number(req.query.year);
       if (!Number.isInteger(year) || year < 2000 || year > 2100) return res.status(400).json({ error: 'Choose a valid reporting year.' });
       q.date = reportingRange(req, year);
     } else if (req.query.from || req.query.to) q.date = validRange(req.query);
+    if (req.query.department) q.department = String(req.query.department).trim();
     const rows = await Emission.find(q).sort({ date: 1 }).lean();
-    const excludedLegacyRecords = await Emission.countDocuments({ organization: org(req), ...(q.date ? { date: q.date } : {}), factorSnapshot: { $exists: false } });
+    const excludedLegacyRecords = await Emission.countDocuments({ organization: org(req), ...(q.date ? { date: q.date } : {}), ...(q.department ? { department: q.department } : {}), factorSnapshot: { $exists: false } });
     const doc = new PDFDocument({ margin: 48, size: 'A4' });
     res.type('application/pdf').attachment('climatrix-emissions.pdf'); doc.pipe(res);
     doc.fontSize(20).text('Climatrix emissions report'); doc.moveDown(0.4).fontSize(11).text(`Organization: ${req.user.organization.name}`);

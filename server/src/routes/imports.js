@@ -57,6 +57,10 @@ async function importCsv(req, res, next) {
       consumption: index('consumption', 'activity data', 'quantity', 'value'),
       unit: index('unit', 'activity unit'),
       description: index('description', 'activity description'),
+      department: index('department', 'business unit'),
+      facility: index('facility', 'site'),
+      dataSource: index('data source', 'source'),
+      supportingDocumentUrl: index('supporting document url', 'document url'),
       country: index('country'),
       region: index('region', 'state')
     };
@@ -72,6 +76,7 @@ async function importCsv(req, res, next) {
       const row = Object.fromEntries(Object.entries(columns).filter(([, col]) => col >= 0).map(([key, col]) => [key, (cells[col] || '').trim()]));
       const rowNumber = i + 1;
       try {
+        if (row.supportingDocumentUrl && !/^https:\/\//i.test(row.supportingDocumentUrl)) throw Object.assign(new Error('Supporting document URL must use HTTPS.'), { status: 400 });
         const factor = await findEmissionFactor({
           category: row.category, subtype: row.subtype, date: row.date,
           country: row.country || req.user.organization.country || 'India',
@@ -89,6 +94,9 @@ async function importCsv(req, res, next) {
           country: row.country || calculated.country,
           region: row.region || calculated.region,
           recordSource: 'import',
+          department: row.department || req.user.department || '',
+          facility: row.facility || '', dataSource: row.dataSource || 'CSV import',
+          supportingDocumentUrl: row.supportingDocumentUrl || '',
           sourceRecordHash: identity,
           organization: organizationId,
           createdBy: req.user._id

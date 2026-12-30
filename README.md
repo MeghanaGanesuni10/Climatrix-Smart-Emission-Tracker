@@ -29,6 +29,8 @@ render.yaml              Render API Blueprint
 
 Requirements: Node.js 20.19+ (or 22.12+) and npm. MongoDB Atlas or a local MongoDB instance is required for sign-up and database-backed features.
 
+Organization administrators can manage individual team accounts from **Team Management**. Invitations are single-use links that expire after seven days; this repository does not have an email delivery provider configured, so the administrator copies and shares each generated link. Admins and managers can review submitted activity from **Review Queue**. Only approved records contribute to official dashboards and report exports; pending estimates are shown separately. Review approval does not mark activity as independently verified.
+
 1. Copy `server/.env.example` to `server/.env`; set `MONGO_URI`, `MONGO_DB_NAME` (use a dedicated test database for integration checks), and a long random `JWT_SECRET`.
 2. Copy `client/.env.example` to `client/.env`; set `VITE_API_URL=http://localhost:5000/api`.
 3. Install dependencies with `npm install --prefix server` and `npm install --prefix client`.
@@ -52,6 +54,11 @@ All endpoints are under `/api`.
 | `GET /reports/summary`, `GET /reports/csv`, `GET /reports/excel`, `GET /reports/pdf` | Report summaries and exports |
 | `GET /imports`, `POST /imports/csv`, `POST /imports/xlsx` | Import history and activity imports |
 | `GET /audit-logs` | Administrator audit history |
+| `GET /team/members`, `PATCH /team/members/:id`, `PATCH /team/members/:id/status`, `GET /team/members/:id/activity` | Organization-scoped team access, departments, activation and user activity |
+| `GET/POST /team/invitations`, `POST /team/invitations/:id/resend`, `GET/POST /auth/invitations/:token` | Create/resend and accept single-use team invitations |
+| `PATCH /emissions/:id/review` | Approve, return for correction, or reject submitted activity |
+
+Public workspace registration always creates an organization administrator; there is no public super-admin registration. Reset-password email delivery, email verification, a platform super-admin console, and configured invitation email delivery require an email/platform administration service and are not implemented in this repository.
 
 `POST /demo-data` is disabled and returns HTTP 410. Emissions and dashboard queries are organization-scoped. Record duplicates are rejected by a stable identity hash and database unique index.
 

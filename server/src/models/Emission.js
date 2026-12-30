@@ -8,6 +8,10 @@ const schema = new mongoose.Schema({
   region: { type: String, trim: true },
   method: { type: String, trim: true },
   description: { type: String, trim: true, maxlength: 240, default: '' },
+  department: { type: String, trim: true, maxlength: 100, default: '' },
+  facility: { type: String, trim: true, maxlength: 160, default: '' },
+  dataSource: { type: String, trim: true, maxlength: 120, default: '' },
+  supportingDocumentUrl: { type: String, trim: true, maxlength: 1000, default: '' },
   date: { type: Date, required: true },
   consumption: { type: Number, required: true, min: 0.000001 },
   inputUnit: { type: String, trim: true },
@@ -22,6 +26,11 @@ const schema = new mongoose.Schema({
   calculation: { type: mongoose.Schema.Types.Mixed },
   recordSource: { type: String, enum: ['manual', 'import'], default: 'manual' },
   verificationStatus: { type: String, enum: ['unverified', 'verified', 'rejected'], default: 'unverified' },
+  status: { type: String, enum: ['draft', 'submitted', 'approved', 'needs-correction', 'rejected'], default: 'submitted', index: true },
+  reviewComments: { type: String, trim: true, maxlength: 1000, default: '' },
+  reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  reviewedAt: { type: Date, default: null },
+  submittedAt: { type: Date, default: Date.now },
   demo: { type: Boolean, default: false },
   sourceRecordHash: { type: String, trim: true }
 }, { timestamps: true });

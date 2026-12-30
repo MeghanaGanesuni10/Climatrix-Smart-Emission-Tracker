@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import dns from 'node:dns';
 import express from 'express';
 import mongoose from 'mongoose';
 import cors from 'cors';
@@ -9,8 +10,13 @@ import authRoutes from './routes/auth.js';
 import dataRoutes from './routes/data.js';
 import settingsRoutes from './routes/settings.js';
 import importRoutes from './routes/imports.js';
+import teamRoutes from './routes/team.js';
 import { ensureOfficialFactors } from './utils/factors.js';
+import Emission from './models/Emission.js';
 import { notFound, errors } from './middleware/errors.js';
+
+const configuredDnsServers = (process.env.NODE_DNS_SERVERS || '').split(',').map((server) => server.trim()).filter(Boolean);
+if (configuredDnsServers.length) dns.setServers(configuredDnsServers);
 
 const app = express();
 const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173,http://127.0.0.1:5173').split(',').map((s) => s.trim()).filter(Boolean);
@@ -35,6 +41,7 @@ app.get('/api/health', async (req, res) => {
 });
 app.use('/api', settingsRoutes);
 app.use('/api', importRoutes);
+app.use('/api', teamRoutes);
 app.use('/api', dataRoutes);
 app.use(notFound);
 app.use(errors);
@@ -51,6 +58,7 @@ if (process.env.NODE_ENV !== 'test') app.listen(port, () => console.log('CarbonT
 async function connectDatabase() {
   try {
     await mongoose.connect(process.env.MONGO_URI, { dbName: process.env.MONGO_DB_NAME || 'carbontrack', serverSelectionTimeoutMS: 10000 });
+    await Emission.updateMany({ status: { $exists: false }, factorSnapshot: { $exists: true } }, { $set: { status: 'submitted', submittedAt: new Date() } });
     await ensureOfficialFactors();
     connectionAttempt = 0;
     console.log('MongoDB connected; source-documented factor catalog ready.');
